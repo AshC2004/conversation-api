@@ -35,11 +35,12 @@ async def get_current_user(request: Request) -> CurrentUser:
     if token:
         try:
             payload = verify_token(token)
-            if payload.get("type") != "access":
-                raise HTTPException(status_code=401, detail="Invalid token type")
-            return CurrentUser(id=payload["sub"], email=payload.get("email", ""))
         except Exception:
             raise HTTPException(status_code=401, detail="Invalid or expired token")
+        if payload.get("type") != "access":
+            raise HTTPException(status_code=401, detail="Invalid token type")
+        request.state.user_id = payload["sub"]
+        return CurrentUser(id=payload["sub"], email=payload.get("email", ""))
 
     # Try API key
     api_key = _extract_api_key(request)
@@ -66,6 +67,7 @@ async def get_current_user(request: Request) -> CurrentUser:
         user_result = db.table("users").select("email").eq("id", key_row["user_id"]).execute()
         email = user_result.data[0]["email"] if user_result.data else ""
 
+        request.state.user_id = key_row["user_id"]
         return CurrentUser(id=key_row["user_id"], email=email)
 
     raise HTTPException(status_code=401, detail="Missing authentication credentials")

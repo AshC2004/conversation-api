@@ -14,6 +14,7 @@ from src.llm.token_counter import count_tokens
 from src.utils.cost_tracker import log_cost
 
 logger = logging.getLogger(__name__)
+_background_tasks: set[asyncio.Task] = set()
 
 
 def _save_message(conversation_id: str, role: str, content: str, **extra) -> dict:
@@ -84,7 +85,9 @@ async def send_message(
     # Auto-title on first message
     msg_count = _get_message_count(conversation_id)
     if msg_count == 1:
-        asyncio.create_task(_generate_title(conversation_id, content))
+        task = asyncio.create_task(_generate_title(conversation_id, content))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
 
     # Build context
     system_prompt = build_system_prompt(conversation.get("system_prompt"), thinking=thinking)

@@ -13,7 +13,7 @@ from src.auth.dependencies import CurrentUser, get_current_user
 from src.config.settings import get_settings
 from src.conversations.service import get_conversation
 from src.db.client import get_supabase
-from src.db.models import MESSAGES
+from src.db.models import CONVERSATIONS, MESSAGES
 from src.llm.client import get_llm_client
 from src.llm.context import build_context
 from src.llm.prompts import build_system_prompt
@@ -29,9 +29,11 @@ from src.messages.streaming import (
     format_message_start,
     format_message_stop,
 )
+from src.utils.cost_tracker import log_cost
 
 logger = logging.getLogger(__name__)
 
+_background_tasks: set[asyncio.Task] = set()
 router = APIRouter(prefix="/api/v1/conversations/{conversation_id}", tags=["Messages"])
 
 
@@ -95,7 +97,9 @@ async def stream(
 
     # Auto-title on first message
     if _get_message_count(conversation_id) == 1:
-        asyncio.create_task(_generate_title(conversation_id, body.content))
+        task = asyncio.create_task(_generate_title(conversation_id, body.content))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
 
     # Build context
     system_prompt = build_system_prompt(conv.get("system_prompt"), thinking=body.thinking)
@@ -106,6 +110,7 @@ async def stream(
 
     async def event_generator():
         full_content = ""
+        input_tokens = 0
         output_tokens = 0
         finish_reason = "stop"
         start = time.time()
@@ -135,6 +140,7 @@ async def stream(
                 elif chunk["type"] == "finish":
                     finish_reason = chunk.get("finish_reason", "stop")
                     usage = chunk.get("usage", {})
+                    input_tokens = usage.get("input_tokens", 0)
                     output_tokens = usage.get("output_tokens", 0)
 
         except Exception as e:
@@ -149,12 +155,15 @@ async def stream(
         # Save assistant message after stream completes
         latency_ms = int((time.time() - start) * 1000)
         if full_content:
+            final_output_tokens = output_tokens or count_tokens(full_content)
+            cost = log_cost(input_tokens, final_output_tokens, active_model)
             _save_message(
                 conversation_id, "assistant", full_content,
-                token_count=output_tokens or count_tokens(full_content),
+                token_count=final_output_tokens,
                 model=active_model,
                 finish_reason=finish_reason,
                 latency_ms=latency_ms,
+                metadata={"input_tokens": input_tokens, "cost_usd": cost},
             )
 
     return StreamingResponse(
@@ -174,11 +183,21 @@ async def events(
     get_conversation(conversation_id, user.id)
 
     async def event_stream():
-        last_count = _get_message_count(conversation_id)
-        while True:
+        start = time.time()
+        last_ping = start
+        try:
+            last_count = _get_message_count(conversation_id)
+        except Exception:
+            return
+        while time.time() - start < 600:
             if await request.is_disconnected():
                 break
-            current_count = _get_message_count(conversation_id)
+            try:
+                current_count = _get_message_count(conversation_id)
+            except Exception:
+                break
+            if current_count < last_count:
+                break
             if current_count > last_count:
                 db = get_supabase()
                 new_msgs = (
@@ -192,6 +211,16 @@ async def events(
                 for msg in reversed(new_msgs.data):
                     yield f"event: new_message\ndata: {json.dumps(msg, default=str)}\n\n"
                 last_count = current_count
+            now = time.time()
+            if now - last_ping >= 15:
+                try:
+                    conv_check = get_supabase().table(CONVERSATIONS).select("id").eq("id", conversation_id).execute()
+                    if not conv_check.data:
+                        break
+                except Exception:
+                    break
+                yield ": ping\n\n"
+                last_ping = now
             await asyncio.sleep(1)
 
     return StreamingResponse(

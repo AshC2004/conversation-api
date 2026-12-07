@@ -1,0 +1,25 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install deps
+        run: |
+          pip install pytest fastapi "pydantic[email]>=2" pydantic-settings "passlib[bcrypt]" pyjwt httpx tiktoken python-dotenv
+      - name: Offline unit tests
+        env:
+          JWT_SECRET: ci-test-secret-ci-test-secret-32ch
+          SUPABASE_URL: https://example.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ci-placeholder
+        run: python -m pytest tests/test_unit_offline.py -q

@@ -1,17 +1,16 @@
 """In-memory sliding window rate limiter keyed by user_id."""
 
+import hashlib
 import time
 from collections import defaultdict
-
+from datetime import datetime, timezone
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
+from src.auth.jwt import verify_token
 from src.config.settings import get_settings
-
-# Paths that use the stricter AI generation limit
-AI_PATHS = {"/api/v1/conversations/{id}/messages", "/api/v1/conversations/{id}/messages/stream"}
-
+from src.db.client import get_supabase
 
 class RateLimiterMiddleware(BaseHTTPMiddleware):
     def __init__(self, app):
@@ -27,6 +26,36 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
             return True
         return False
 
+
+    def _resolve_user_id(self, request: Request) -> str | None:
+        auth = request.headers.get("Authorization")
+        if auth and auth.startswith("Bearer "):
+            try:
+                payload = verify_token(auth[7:])
+                if payload.get("type") == "access" and payload.get("sub"):
+                    return str(payload["sub"])
+            except Exception:
+                return None
+
+        api_key = request.headers.get("X-API-Key")
+        if api_key:
+            try:
+                key_hash = hashlib.sha256(api_key.encode()).hexdigest()
+                db = get_supabase()
+                result = db.table("api_keys").select("user_id, is_active, expires_at").eq("key_hash", key_hash).execute()
+                if not result.data:
+                    return None
+                key_row = result.data[0]
+                if not key_row.get("is_active"):
+                    return None
+                if key_row.get("expires_at"):
+                    if datetime.fromisoformat(key_row["expires_at"]) < datetime.now(timezone.utc):
+                        return None
+                return str(key_row["user_id"])
+            except Exception:
+                return None
+
+        return None
     def _check_limit(self, window: list[float], limit: int, now: float) -> tuple[bool, int]:
         """Remove expired entries, check if under limit. Returns (allowed, retry_after_seconds)."""
         cutoff = now - 60.0
@@ -45,12 +74,12 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         if request.url.path in ("/health", "/docs", "/redoc", "/openapi.json"):
             return await call_next(request)
 
-        # Extract user_id from request state (set by auth dependency, or absent)
-        user_id = getattr(request.state, "user_id", None)
+        # Extract or resolve user_id from request state or auth headers
+        user_id = getattr(request.state, "user_id", None) or self._resolve_user_id(request)
         if not user_id:
             # If no user_id yet, let the request through—auth will reject if needed
             return await call_next(request)
-
+        request.state.user_id = user_id
         settings = get_settings()
         now = time.time()
 

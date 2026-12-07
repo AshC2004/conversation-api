@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import bcrypt as _bcrypt
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
 from src.auth.dependencies import CurrentUser, get_current_user
 from src.auth.jwt import create_access_token, create_refresh_token, verify_token
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=8)
 
 class LoginRequest(BaseModel):
     email: EmailStr
@@ -127,8 +127,16 @@ async def refresh(body: RefreshRequest):
     if not stored.data or stored.data[0]["is_revoked"]:
         raise HTTPException(status_code=401, detail="Refresh token revoked or not found")
 
-    # Revoke old refresh token
-    db.table("refresh_tokens").update({"is_revoked": True}).eq("id", stored.data[0]["id"]).execute()
+    # Atomically revoke old refresh token only if still unrevoked
+    revoked = (
+        db.table("refresh_tokens")
+        .update({"is_revoked": True})
+        .eq("id", stored.data[0]["id"])
+        .eq("is_revoked", False)
+        .execute()
+    )
+    if not revoked.data:
+        raise HTTPException(status_code=401, detail="Refresh token revoked or not found")
 
     # Fetch user email
     user_id = payload["sub"]

@@ -78,7 +78,6 @@ API docs available at `http://localhost:8000/docs`
 | `SUPABASE_URL` | Supabase project URL | Yes |
 | `SUPABASE_ANON_KEY` | Supabase anonymous key | Yes |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key | Yes |
-| `DATABASE_URL` | Direct PostgreSQL connection string | Yes |
 | `JWT_SECRET` | Secret for signing JWTs (min 32 chars) | Yes |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime | No (default: 30) |
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | Refresh token lifetime | No (default: 7) |

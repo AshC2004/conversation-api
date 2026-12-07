@@ -1,13 +1,18 @@
 """Approximate token counting using tiktoken."""
 
+from functools import lru_cache
+
 import tiktoken
 
-# Use cl100k_base as a reasonable approximation for most models
-_encoding = tiktoken.get_encoding("cl100k_base")
+
+@lru_cache()
+def _get_encoding():
+    # Use cl100k_base as a reasonable approximation for most models
+    return tiktoken.get_encoding("cl100k_base")
 
 
 def count_tokens(text: str) -> int:
-    return len(_encoding.encode(text))
+    return len(_get_encoding().encode(text))
 
 
 def count_messages_tokens(messages: list[dict]) -> int:

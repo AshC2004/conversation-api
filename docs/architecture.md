@@ -25,7 +25,7 @@ Client Request
 
 **Decision**: Use Supabase's PostgREST client directly instead of SQLAlchemy or another ORM.
 
-**Rationale**: Supabase provides a typed, parameterized query builder that prevents SQL injection while staying lightweight. Avoids ORM overhead for what is primarily a CRUD + LLM-call application. RLS policies in Supabase provide an additional security layer at the database level.
+**Rationale**: Supabase provides a typed, parameterized query builder that prevents SQL injection while staying lightweight. Avoids ORM overhead for what is primarily a CRUD + LLM-call application. Because the backend connects with the Supabase service-role key (which bypasses RLS), authorization is enforced in the application service layer via explicit ownership checks (`verify_ownership`) on every conversation-scoped operation.
 
 ### 2. Service / Repository Pattern
 
@@ -79,7 +79,7 @@ error — contains error type and message, then stream closes
 3. SSE response opens with `text/event-stream` content type
 4. LLM generates tokens, each yielded as `content_block_delta`
 5. After stream completes, the full assistant response is saved to DB with token count and latency
-6. If the client disconnects mid-stream, generation stops and partial content is discarded
+6. If the client disconnects mid-stream, generation stops and any partial content generated so far is saved to the database
 
 ### Fallback During Streaming
 
@@ -124,7 +124,7 @@ If the primary LLM provider (Groq) fails to initialize the stream, the system fa
 |-------|---------|
 | Transport | HSTS header enforces HTTPS |
 | CORS | Explicit origin allowlist, no wildcards |
-| Headers | X-Content-Type-Options, X-Frame-Options, X-XSS-Protection |
+| Headers | X-Content-Type-Options, X-Frame-Options, Strict-Transport-Security |
 | Authentication | bcrypt password hashing, JWT with expiry, refresh token rotation |
 | Authorization | Ownership verification on every resource access |
 | Data access | Parameterized queries via Supabase client (no string concatenation) |
@@ -142,4 +142,4 @@ Five tables with foreign key relationships:
 - `api_keys` — hashed API keys for programmatic access
 - `refresh_tokens` — hashed refresh tokens with revocation support
 
-RLS is enabled on all sensitive tables. Cascading deletes ensure cleanup when conversations or users are removed.
+RLS is enabled on all sensitive tables (blocking direct anonymous PostgREST access), while per-user authorization is enforced at the application service layer. Cascading deletes ensure cleanup when conversations or users are removed.
